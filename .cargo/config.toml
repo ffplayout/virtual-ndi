@@ -1,0 +1,3 @@
+[target.'cfg(target_os = "macos")']
+# SDL's Objective-C availability checks use Clang's compiler runtime.
+rustflags = ["-C", "default-linker-libraries=yes"]

@@ -14,6 +14,7 @@ import tempfile
 
 NOTICE_SCRIPT = Path(__file__).with_name("release-notices.py")
 MACOS_PACKAGE_SCRIPT = Path(__file__).with_name("package-macos.sh")
+MACOS_MIN_VERSION = "11.0"
 MACOS_SIGNING_VARIABLES = (
     "REQUIRE_SIGNED",
     "APPLE_CERTIFICATE",
@@ -190,8 +191,14 @@ def main():
         host = next(line.removeprefix("host: ") for line in output("rustc", "-vV").splitlines()
                     if line.startswith("host: "))
         target_dir = work / "target"
+        build_env = os.environ.copy()
+        if args.format == "pkg":
+            # Use the same deployment target for rustc and SDL's CMake build.
+            build_env["MACOSX_DEPLOYMENT_TARGET"] = (
+                build_env.get("MACOSX_DEPLOYMENT_TARGET") or MACOS_MIN_VERSION
+            )
         run("cargo", "build", "--release", "--locked", "--bin", NAME,
-            "--target", host, "--target-dir", target_dir)
+            "--target", host, "--target-dir", target_dir, env=build_env)
         binary = target_dir / host / "release" / NAME
         check_binary(binary, args.format)
         if output(binary, "--version").strip() != f"{NAME} {version}":

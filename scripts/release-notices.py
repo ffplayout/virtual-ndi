@@ -110,6 +110,12 @@ def main(destination):
         folder = "-".join(key)
         copy_notices(package, destination / folder)
         index.append(f"{folder}: {package['license']}")
+    if target.endswith("-apple-darwin"):
+        index.append(
+            "Clang compiler-rt builtins: Apache-2.0 WITH LLVM-exception "
+            "(see rust/licenses)\n"
+            "https://github.com/llvm/llvm-project/tree/main/compiler-rt"
+        )
     (destination / "DEPENDENCIES.txt").write_text("\n".join(index) + "\n")
 
     rust_docs = Path(output("rustc", "--print", "sysroot").strip()) / "share/doc/rust"
