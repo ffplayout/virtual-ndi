@@ -30,7 +30,7 @@ and Debian 12/13. It builds the RPM on Rocky Linux 9 and tests it on Rocky
 Linux 9/10 and Fedora 45.
 
 Run the workflow manually to get test artifacts. Pushing a tag matching the
-version in `Cargo.toml`, such as `v0.1.0`, publishes the packages and
+version in `Cargo.toml`, such as `v0.1.1`, publishes the packages and
 `SHA256SUMS` to GitHub Releases after verification.
 
 The macOS installers use `/usr/local/bin`. Linux packages
@@ -60,9 +60,15 @@ bindings. Commands that use NDI load the NDI 6 runtime at startup.
 Obtain the runtime separately from the
 [official NDI distribution](https://ndi.video/for-developers/ndi-sdk/download/).
 
-If the runtime is outside the standard library search paths, set
-`NDI_RUNTIME_DIR_V6` to the directory containing `libndi.dylib` on macOS
-or `libndi.so.6` on Linux. For a single invocation, pass `--runtime-dir`:
+On macOS, the program looks for `libndi.dylib` beside the executable. It also
+searches `/usr/local/lib`, so a runtime installed at
+`/usr/local/lib/libndi.dylib` is available without configuration.
+
+For a custom location, set `NDI_RUNTIME_DIR_V6` to the absolute directory
+containing `libndi.dylib` on macOS or `libndi.so.6` on Linux. The configured
+directory is searched after the executable directory and before the platform
+library search paths. To select a directory explicitly for one invocation,
+pass `--runtime-dir`:
 
 ```sh
 ./target/debug/virtual-ndi --runtime-dir /path/to/ndi-runtime list
