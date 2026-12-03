@@ -71,6 +71,7 @@ pub fn play(ndi: &Ndi, source: &Source, mute: bool, stopping: &AtomicBool) -> Re
     let mut next_status = Instant::now();
     let mut next_video = Instant::now();
     let mut status = Status::Waiting;
+    let mut source_selected = true;
     println!("Waiting for signal from {source_name}");
 
     while !stopping.load(Ordering::Relaxed) {
@@ -94,7 +95,7 @@ pub fn play(ndi: &Ndi, source: &Source, mute: bool, stopping: &AtomicBool) -> Re
         let now = Instant::now();
         if now >= next_status {
             let stats = sync.receiver().connection_stats()?;
-            let connected = stats.connections() > 0;
+            let connected = source_selected && stats.connections() > 0;
             video_activity.update(stats.video_frames_received(), connected, now);
             audio_activity.update(stats.audio_frames_received(), connected, now);
             next_status = now + STATUS_INTERVAL;
@@ -109,6 +110,11 @@ pub fn play(ndi: &Ndi, source: &Source, mute: bool, stopping: &AtomicBool) -> Re
         };
         if updated_status != status {
             status = updated_status;
+            if status == Status::Interrupted {
+                sync.receiver().disconnect();
+                source_selected = false;
+                next_retry = now + MAX_MEDIA_GAP;
+            }
             let label = status.label();
             canvas
                 .window()
@@ -116,7 +122,7 @@ pub fn play(ndi: &Ndi, source: &Source, mute: bool, stopping: &AtomicBool) -> Re
             println!("{label}: {source_name}");
         }
         if !has_video && !has_audio && now >= next_retry {
-            retry_receiver(sync.receiver(), &finder, source_name)?;
+            source_selected = retry_receiver(sync.receiver(), &finder, source_name)?;
             next_retry = Instant::now() + RECONNECT_INTERVAL;
         }
 

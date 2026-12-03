@@ -119,8 +119,9 @@ fn main() -> ExitCode {
 fn run(cli: Cli) -> Result<()> {
     let ndi = open_runtime(cli.runtime_dir.as_deref())?;
     let stopping = Arc::new(AtomicBool::new(false));
-    let interrupted = Arc::clone(&stopping);
-    ctrlc::set_handler(move || interrupted.store(true, Ordering::Relaxed))?;
+    for signal in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
+        signal_hook::flag::register(signal, Arc::clone(&stopping))?;
+    }
 
     match cli.command {
         Command::List { timeout } => {
@@ -233,17 +234,20 @@ fn retry_receiver(
     receiver: &Receiver<impl ReceiverMode>,
     finder: &Finder,
     source_name: &str,
-) -> Result<()> {
+) -> Result<bool> {
     let candidates = finder.current_sources()?;
-    if let Ok(refreshed) = select_source(&candidates, source_name) {
-        if receiver.connection_target().as_ref() != Some(refreshed) {
-            receiver.connect_to(refreshed);
-        } else {
-            // A stalled source can still report an established connection.
-            receiver.reconnect();
-        }
+    let mut exact = candidates
+        .iter()
+        .filter(|source| source.name() == source_name);
+    if let (Some(_), None) = (exact.next(), exact.next()) {
+        // A new sender can reuse the previous endpoint while discovery still lists it.
+        // Resolve by the complete name instead of reconnecting to that endpoint.
+        receiver.connect_to(&Source::new(source_name)?);
+        Ok(true)
+    } else {
+        receiver.disconnect();
+        Ok(false)
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -377,6 +381,9 @@ fn probe(
             println!("Video and audio active");
         } else if had_media && !has_media {
             println!("Video or audio interrupted");
+            if !video.is_recent() && !audio.is_recent() {
+                receiver.disconnect();
+            }
             next_retry = Instant::now();
         }
         if !has_media && Instant::now() >= next_retry {

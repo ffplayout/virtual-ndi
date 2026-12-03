@@ -21,6 +21,38 @@ For a command-line-only build with `list`, `send`, and `probe`:
 cargo build --locked --no-default-features
 ```
 
+## Release packages
+
+The [release workflow](.github/workflows/release.yml) builds macOS `.pkg`,
+Debian/Ubuntu `.deb`, and Fedora/Rocky Linux `.rpm` packages for x86-64
+and ARM64. It builds the DEB on Ubuntu 22.04 and tests it on Ubuntu 22.04/24.04
+and Debian 12/13. It builds the RPM on Rocky Linux 9 and tests it on Rocky
+Linux 9/10 and Fedora 45.
+
+Run the workflow manually to get test artifacts. Pushing a tag matching the
+version in `Cargo.toml`, such as `v0.1.0`, publishes the packages and
+`SHA256SUMS` to GitHub Releases after verification.
+
+The macOS installers use `/usr/local/bin`. Linux packages
+use `/usr/bin` and declare system dependencies through the package manager.
+Their SDL player uses X11 (or XWayland on a Wayland desktop) and ALSA.
+SDL3 is linked into the executable. Install the NDI runtime separately on
+the target system. Each package includes the project license and third-party
+notices, and the build stops if it encounters an unapproved dependency license.
+
+Install the file for your platform and architecture:
+
+```sh
+# macOS
+sudo installer -pkg './virtual-ndi-<version>-macos-<arch>.pkg' -target /
+
+# Debian or Ubuntu
+sudo apt install './virtual-ndi_<version>_<arch>.deb'
+
+# Fedora or Rocky Linux
+sudo dnf install './virtual-ndi-<version>-1.el9.<arch>.rpm'
+```
+
 ## NDI runtime
 
 The Rust build uses pregenerated [grafton-ndi](https://github.com/GrantSparks/grafton-ndi)

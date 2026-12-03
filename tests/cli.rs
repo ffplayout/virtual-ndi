@@ -133,6 +133,31 @@ fn player_renders_and_resumes_after_sender_restarts() {
 
     sender.terminate();
     player.wait_for("Signal interrupted:", 5);
+
+    // Let discovery retire the old announcement before introducing the other source.
+    let listing = command().args(["list", "--timeout", "3"]).output().unwrap();
+    assert!(listing.status.success());
+    assert!(
+        !String::from_utf8_lossy(&listing.stdout)
+            .lines()
+            .any(|name| name == source)
+    );
+    player.log.extend(player.lines.try_iter());
+
+    // This sender's short name matches the original source's complete name.
+    let mut other_sender = Process::start(&["send", "--name", source]);
+    let other_ready = other_sender.wait_for("Sending ", 5);
+    let other_source = other_ready.strip_prefix("Sending ").unwrap();
+    assert_ne!(other_source, source);
+    let mut listing = Process::start(&["list", "--timeout", "3"]);
+    assert_eq!(listing.wait_for(other_source, 5), other_source);
+    listing.expect_success();
+    match player.lines.recv_timeout(Duration::from_secs(3)) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {}
+        result => panic!("expected the player to stay disconnected, got {result:?}"),
+    }
+    other_sender.terminate();
+
     let mut replacement = Process::start(&["send", "--name", &name]);
     assert_eq!(replacement.wait_for("Sending ", 5), ready);
     wait_for_playback(&mut player);
