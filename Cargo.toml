@@ -6,6 +6,14 @@ rust-version = "1.88"
 license = "MIT"
 exclude = ["/third_party/"]
 
+[profile.release]
+debug = false
+lto = true
+strip = true
+opt-level = 3
+codegen-units = 1
+panic = "abort"
+
 [features]
 default = ["player"]
 player = ["dep:sdl3"]
