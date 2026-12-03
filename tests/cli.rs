@@ -1,0 +1,240 @@
+use std::{
+    io::{BufRead, BufReader},
+    process::{Child, Command, Stdio},
+    sync::mpsc::{self, Receiver},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+fn command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_virtual-ndi"))
+}
+
+#[test]
+fn explicit_missing_runtime_reports_the_path() {
+    let path = std::env::temp_dir().join(format!("virtual-ndi-missing-{}", std::process::id()));
+    assert!(!path.exists());
+    let output = command()
+        .arg("--runtime-dir")
+        .arg(&path)
+        .arg("list")
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(error.contains("cannot find NDI 6 runtime"), "{error}");
+    assert!(error.contains(&*path.to_string_lossy()), "{error}");
+}
+
+struct Process {
+    child: Child,
+    lines: Receiver<String>,
+    log: Vec<String>,
+}
+
+impl Process {
+    fn start(args: &[&str]) -> Self {
+        Self::spawn(command().args(args))
+    }
+
+    fn spawn(command: &mut Command) -> Self {
+        let mut child = command.stdout(Stdio::piped()).spawn().unwrap();
+        let reader = BufReader::new(child.stdout.take().unwrap());
+        let (sender, lines) = mpsc::channel();
+        thread::spawn(move || {
+            for line in reader.lines().map_while(Result::ok) {
+                if sender.send(line).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            child,
+            lines,
+            log: Vec::new(),
+        }
+    }
+
+    fn wait_for(&mut self, text: &str, seconds: u64) -> String {
+        let deadline = Instant::now() + Duration::from_secs(seconds);
+        loop {
+            let time = deadline.saturating_duration_since(Instant::now());
+            let line = self.lines.recv_timeout(time).unwrap_or_else(|error| {
+                panic!("waiting for {text:?}: {error}. Output: {:?}", self.log)
+            });
+            let matches = line.contains(text);
+            self.log.push(line.clone());
+            if matches {
+                return line;
+            }
+        }
+    }
+
+    fn expect_success(&mut self) {
+        self.expect_exit(0);
+    }
+
+    fn expect_exit(&mut self, code: i32) {
+        let deadline = Instant::now() + Duration::from_secs(3);
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                assert_eq!(
+                    status.code(),
+                    Some(code),
+                    "{status}. Output: {:?}",
+                    self.log
+                );
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "process did not exit: {:?}",
+                self.log
+            );
+            thread::sleep(Duration::from_millis(25));
+        }
+    }
+
+    fn terminate(&mut self) {
+        self.send_term();
+        self.expect_success();
+    }
+
+    fn send_term(&self) {
+        assert!(
+            Command::new("kill")
+                .args(["-TERM", &self.child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[cfg(feature = "player")]
+#[test]
+#[ignore = "requires a local NDI 6 runtime and working NDI discovery"]
+fn player_renders_and_resumes_after_sender_restarts() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let name = format!("virtual-ndi-player-{}-{stamp}", std::process::id());
+    let mut sender = Process::start(&["send", "--name", &name]);
+    let ready = sender.wait_for("Sending ", 5);
+    let source = ready.strip_prefix("Sending ").unwrap();
+    let mut player = Process::spawn(
+        command()
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .args(["receive", "--source", source, "--timeout", "3"]),
+    );
+    wait_for_playback(&mut player);
+
+    sender.terminate();
+    player.wait_for("Signal interrupted:", 5);
+    let mut replacement = Process::start(&["send", "--name", &name]);
+    assert_eq!(replacement.wait_for("Sending ", 5), ready);
+    wait_for_playback(&mut player);
+    player.terminate();
+    replacement.terminate();
+}
+
+#[cfg(feature = "player")]
+fn wait_for_playback(player: &mut Process) {
+    let start = player.log.len();
+    player.wait_for("Video: 1920x1080", 10);
+    let audio = "Audio: 48000 Hz, 2 channels";
+    if !player.log[start..].iter().any(|line| line.contains(audio)) {
+        player.wait_for(audio, 5);
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires a local NDI 6 runtime and working NDI discovery"]
+fn discovers_validates_and_reconnects_across_processes() {
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
+    let name = format!("virtual-ndi-smoke-{}-{stamp}", std::process::id());
+    let mut sender = Process::start(&["send", "--name", &name]);
+    let ready = sender.wait_for("Sending ", 5);
+    let source = ready.strip_prefix("Sending ").unwrap();
+    let mut listing = Process::start(&["list", "--timeout", "3"]);
+    assert_eq!(listing.wait_for(source, 5), source);
+    listing.expect_success();
+
+    let mut probe = Process::start(&[
+        "probe",
+        "--source",
+        source,
+        "--timeout",
+        "3",
+        "--duration",
+        "12",
+        "--expect-test-signal",
+    ]);
+    probe.wait_for("Video and audio active", 7);
+    assert!(
+        probe
+            .log
+            .iter()
+            .any(|line| line.contains("1920x1080 Uyvy, 25/1 fps"))
+    );
+    assert!(
+        probe
+            .log
+            .iter()
+            .any(|line| line.contains("48000 Hz, 2 channels"))
+    );
+    sender.terminate();
+    probe.wait_for("Video or audio interrupted", 5);
+    let mut replacement = Process::start(&["send", "--name", &name]);
+    assert_eq!(replacement.wait_for("Sending ", 5), ready);
+    probe.wait_for("Video and audio active", 6);
+    probe.wait_for("Received ", 14);
+    probe.expect_success();
+
+    let mut interrupted = Process::start(&[
+        "probe",
+        "--source",
+        source,
+        "--timeout",
+        "2",
+        "--duration",
+        "10",
+    ]);
+    interrupted.wait_for("Video and audio active", 7);
+    interrupted.send_term();
+    interrupted.expect_exit(130);
+    replacement.terminate();
+
+    let output = command()
+        .args([
+            "probe",
+            "--source",
+            source,
+            "--timeout",
+            "1",
+            "--duration",
+            "1",
+        ])
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(
+        error.contains("was not found") || error.contains("did not deliver"),
+        "{error}"
+    );
+}
