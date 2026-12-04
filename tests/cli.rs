@@ -6,6 +6,9 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+// All runtime tests share the local discovery service and network interfaces.
+static NDI_TEST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_virtual-ndi"))
 }
@@ -115,12 +118,13 @@ impl Process {
 #[test]
 #[ignore = "requires a local NDI 6 runtime and working NDI discovery"]
 fn player_renders_and_resumes_after_sender_restarts() {
+    let _guard = NDI_TEST.lock().unwrap_or_else(|error| error.into_inner());
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_millis();
     let name = format!("virtual-ndi-player-{}-{stamp}", std::process::id());
-    let mut sender = Process::start(&["send", "--name", &name]);
+    let mut sender = Process::start(&["send", "--name", &name, "--fps", "29.97"]);
     let ready = sender.wait_for("Sending ", 5);
     let source = ready.strip_prefix("Sending ").unwrap();
     let mut player = Process::spawn(
@@ -158,7 +162,7 @@ fn player_renders_and_resumes_after_sender_restarts() {
     }
     other_sender.terminate();
 
-    let mut replacement = Process::start(&["send", "--name", &name]);
+    let mut replacement = Process::start(&["send", "--name", &name, "--fps", "59.94"]);
     assert_eq!(replacement.wait_for("Sending ", 5), ready);
     wait_for_playback(&mut player);
     player.terminate();
@@ -187,6 +191,7 @@ impl Drop for Process {
 #[test]
 #[ignore = "requires a local NDI 6 runtime and working NDI discovery"]
 fn discovers_validates_and_reconnects_across_processes() {
+    let _guard = NDI_TEST.lock().unwrap_or_else(|error| error.into_inner());
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -262,4 +267,76 @@ fn discovers_validates_and_reconnects_across_processes() {
         error.contains("was not found") || error.contains("did not deliver"),
         "{error}"
     );
+}
+
+#[test]
+fn invalid_frame_rates_are_rejected_before_loading_runtime() {
+    for value in ["0", "30000/0", "NaN", "241", "-25", "0.5"] {
+        let output = command().args(["send", "--fps", value]).output().unwrap();
+        assert_eq!(output.status.code(), Some(2), "{value}");
+    }
+    let help = command().args(["send", "--help"]).output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--fps"));
+}
+
+#[test]
+#[ignore = "requires a local NDI 6 runtime and working NDI discovery"]
+fn fractional_and_integer_rates_send_and_probe() {
+    let _guard = NDI_TEST.lock().unwrap_or_else(|error| error.into_inner());
+    for (argument, exact) in [
+        ("24", "24/1"),
+        ("23.976", "24000/1001"),
+        ("29.97", "30000/1001"),
+        ("60000/1001", "60000/1001"),
+    ] {
+        let name = format!(
+            "virtual-ndi-rate-{}-{}",
+            std::process::id(),
+            argument.replace('/', "-")
+        );
+        let mut sender = Process::start(&["send", "--name", &name, "--fps", argument]);
+        let ready = sender.wait_for("Sending ", 5);
+        let source = ready.strip_prefix("Sending ").unwrap();
+        let mut probe = Process::start(&[
+            "probe",
+            "--source",
+            source,
+            "--timeout",
+            "5",
+            "--duration",
+            "2",
+            "--expect-fps",
+            argument,
+        ]);
+        probe.wait_for("Video and audio active", 10);
+        assert!(
+            probe
+                .log
+                .iter()
+                .any(|line| line.contains(&format!("{exact} fps"))),
+            "{:?}",
+            probe.log
+        );
+        probe.wait_for("Received ", 5);
+        probe.expect_success();
+        // A declared mismatch must fail, even without --expect-test-signal.
+        let wrong = command()
+            .args([
+                "probe",
+                "--source",
+                source,
+                "--timeout",
+                "3",
+                "--duration",
+                "2",
+                "--expect-fps",
+                "50",
+            ])
+            .output()
+            .unwrap();
+        assert!(!wrong.status.success());
+        assert!(String::from_utf8_lossy(&wrong.stderr).contains("unexpected test video"));
+        sender.terminate();
+    }
 }

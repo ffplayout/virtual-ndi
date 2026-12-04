@@ -90,9 +90,31 @@ In a second terminal, check the test signal:
 ./target/debug/virtual-ndi probe --source TestSignal --duration 5 --expect-test-signal
 ```
 
-`send` generates 1080p25 UYVY color bars, a clock that shows elapsed time
-since transmission began, and a 1 kHz stereo tone at 48 kHz. Omit
-`--duration` to run until interrupted. `probe` accepts a unique short name
+`send` generates 1080p UYVY color bars (25 fps by default), a clock that shows elapsed time
+since transmission began, and a 1 kHz stereo tone at 48 kHz. Choose the frame
+rate with `--fps`, using an integer or an exact fraction between 1 and 240 fps:
+
+```sh
+./target/debug/virtual-ndi send --name TestSignal --fps 30000/1001
+./target/debug/virtual-ndi send --name TestSignal --fps 59.94 --duration 30
+./target/debug/virtual-ndi probe --source TestSignal --expect-fps 30000/1001
+```
+
+Broadcast aliases `23.976`, `29.97`, `59.94`, and `119.88` select `24000/1001`,
+`30000/1001`, `60000/1001`, and `120000/1001` respectively. `30` means exactly
+30 fps. Frame deadlines and timecodes use the exact fraction; audio uses absolute
+48 kHz sample positions. At 29.97 fps, packets alternate between 1601 and 1602
+samples per channel, preserving the tone phase without cumulative rounding drift.
+If the sender is overloaded, missed slots are skipped rather than sent in a burst.
+These rates do not imply drop-frame timecode numbering.
+
+`--expect-test-signal` accepts any test-signal frame rate. `--expect-fps` additionally
+requires the specified rate and enables test-signal format/timestamp checks.
+`receive` uses FrameSync to adapt source video to its display loop and audio to
+the output device; it can receive the fractional rates without a separate fps option.
+The display loop currently runs at up to 60 Hz, so higher source rates may skip frames.
+
+Omit `--duration` to run until interrupted. `probe` accepts a unique short name
 or the full source name shown by `list`. Use `--expect-test-signal` to
 validate the test signal's formats and timestamps. For other NDI sources,
 use `probe --source NAME`. An interrupted probe exits with status 130.

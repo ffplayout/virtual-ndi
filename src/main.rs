@@ -1,6 +1,8 @@
 #[cfg(feature = "player")]
 mod player;
+mod rate;
 mod signal;
+use rate::Rate;
 
 use clap::{Parser, Subcommand, builder::NonEmptyStringValueParser};
 use grafton_ndi::{
@@ -60,10 +62,13 @@ enum Command {
         #[arg(long, default_value_t = 5, value_parser = positive_seconds())]
         timeout: u64,
     },
-    /// Publish 1080p25 color bars, a running clock and a 1 kHz stereo tone.
+    /// Publish 1080p color bars, a running clock and a 1 kHz stereo tone.
     Send {
         #[arg(long, default_value = "virtual-ndi", value_parser = NonEmptyStringValueParser::new())]
         name: String,
+        /// Rational frame rate, or broadcast alias such as 29.97 (30000/1001).
+        #[arg(long, default_value = "25")]
+        fps: Rate,
         /// Run for this many seconds. Omit to run until interrupted.
         #[arg(long, value_parser = positive_seconds())]
         duration: Option<u64>,
@@ -82,6 +87,9 @@ enum Command {
         /// Check the expected formats and timestamps of the virtual-ndi test signal.
         #[arg(long)]
         expect_test_signal: bool,
+        /// Require this video rate (also enables test-signal format checks).
+        #[arg(long)]
+        expect_fps: Option<Rate>,
     },
     /// Play an NDI source in a window with SDL3.
     #[cfg(feature = "player")]
@@ -131,14 +139,23 @@ fn run(cli: Cli) -> Result<()> {
             }
             Ok(())
         }
-        Command::Send { name, duration } => {
-            signal::send(&ndi, &name, duration.map(Duration::from_secs), &stopping)
-        }
+        Command::Send {
+            name,
+            duration,
+            fps,
+        } => signal::send(
+            &ndi,
+            &name,
+            fps,
+            duration.map(Duration::from_secs),
+            &stopping,
+        ),
         Command::Probe {
             source,
             duration,
             timeout,
             expect_test_signal,
+            expect_fps,
         } => {
             let sources = discover(&ndi, Duration::from_secs(timeout), &stopping)?;
             check_probe_interrupt(&stopping)?;
@@ -147,7 +164,8 @@ fn run(cli: Cli) -> Result<()> {
                 &ndi,
                 source,
                 Duration::from_secs(duration),
-                expect_test_signal,
+                expect_test_signal || expect_fps.is_some(),
+                expect_fps,
                 &stopping,
             )
         }
@@ -309,6 +327,7 @@ fn probe(
     source: &Source,
     duration: Duration,
     expect_signal: bool,
+    expect_fps: Option<Rate>,
     stopping: &AtomicBool,
 ) -> Result<()> {
     let finder = Finder::new(ndi, &FinderOptions::new().show_local_sources(true))?;
@@ -333,8 +352,10 @@ fn probe(
             Ok(Some(ReceiverItemRef::Video(frame))) => {
                 let rate = frame.frame_rate();
                 let timestamp = frame.timestamp().map(|timestamp| timestamp.ticks());
-                if expect_signal && !signal::valid_video(&frame) {
-                    return Err("unexpected test video format or missing timestamp".into());
+                if expect_signal && !signal::valid_video(&frame, expect_fps) {
+                    return Err(
+                        "unexpected test video format, frame rate or missing timestamp".into(),
+                    );
                 }
                 if !video.is_recent() {
                     println!(
